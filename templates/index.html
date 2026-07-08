@@ -1,0 +1,1294 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI 图片编辑</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+         background: #f5f5f7; color: #1d1d1f; line-height: 1.5;
+         display: flex; flex-direction: column; min-height: 100vh; }
+
+  /* === Topbar === */
+  .topbar { display: flex; align-items: center; gap: 14px;
+            padding: 14px 24px; background: #fff;
+            border-bottom: 1px solid #e5e5e7; }
+  .topbar h1 { font-size: 18px; font-weight: 600; }
+  .status { margin-left: auto; font-size: 13px; color: #86868b;
+            padding: 4px 10px; background: #f0f0f2; border-radius: 12px;
+            transition: all 0.2s; }
+  .status.busy { color: #007aff; background: #e8f2ff; }
+  .status.done { color: #34c759; background: #e8f9ed; }
+  .status.error { color: #ff453a; background: #ffe9e8; }
+  .status .spinner { margin-right: 6px; }
+
+  /* === Workspace === */
+  .workspace { flex: 1; display: flex; gap: 16px; padding: 16px 24px;
+               min-height: 0; }
+  .panel { flex: 1; background: #fff; border-radius: 12px; padding: 16px;
+           box-shadow: 0 1px 3px rgba(0,0,0,0.08);
+           display: flex; flex-direction: column; min-width: 0; }
+  .panel-header { font-size: 13px; font-weight: 600; color: #86868b;
+                  margin-bottom: 12px; text-transform: uppercase;
+                  letter-spacing: 0.5px; }
+
+  /* === Canvas wrap (三层叠加: orig + annot + selection) === */
+  .canvas-wrap { position: relative; flex: 1; min-height: 300px;
+                 background: repeating-conic-gradient(#f0f0f2 0% 25%, #fff 0% 50%) 50% / 20px 20px;
+                 border-radius: 8px; overflow: hidden;
+                 display: flex; align-items: center; justify-content: center; }
+  .canvas-stack { position: relative; line-height: 0; }
+  .canvas-stack canvas { display: block; max-width: 100%; max-height: 60vh;
+                         user-select: none; }
+  .canvas-stack canvas#annotCanvas,
+  .canvas-stack canvas#selectionCanvas { position: absolute; top: 0; left: 0; }
+  .canvas-stack canvas#annotCanvas { touch-action: none; cursor: crosshair; }
+  /* selectionCanvas 默认不接收事件；激活选区工具时由 JS 设为 auto */
+  .canvas-stack canvas#selectionCanvas { pointer-events: none; touch-action: none;
+                                         cursor: crosshair; }
+  .canvas-stack.tool-select canvas#annotCanvas { pointer-events: none; }
+  .canvas-stack.tool-select canvas#selectionCanvas { pointer-events: auto; }
+  .placeholder { color: #c7c7cc; font-size: 14px; pointer-events: none; }
+
+  /* === Toolbar === */
+  .toolbar { display: flex; gap: 6px; flex-wrap: wrap;
+             margin-top: 12px; align-items: center; }
+  .tool-btn { padding: 6px 10px; border: 1px solid #d1d1d6; background: #fff;
+              border-radius: 6px; font-size: 12px; color: #1d1d1f;
+              cursor: pointer; transition: all 0.15s;
+              font-family: inherit; }
+  .tool-btn:hover:not(:disabled) { border-color: #007aff; color: #007aff; }
+  .tool-btn.active { background: #007aff; color: #fff; border-color: #007aff; }
+  .tool-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  .tool-spacer { flex: 1; }
+  .color-input { width: 28px; height: 28px; border: none; padding: 0;
+                 background: none; cursor: pointer; border-radius: 4px; }
+  .range-input { width: 80px; vertical-align: middle; }
+
+  /* === Bottombar === */
+  .bottombar { background: #fff; border-top: 1px solid #e5e5e7;
+               padding: 14px 24px; display: flex; flex-direction: column; gap: 10px; }
+  .prompt-row { display: flex; gap: 10px; align-items: stretch; }
+  textarea#prompt { flex: 1; padding: 10px 12px; border: 1px solid #d1d1d6;
+                    border-radius: 8px; font-size: 14px; font-family: inherit;
+                    resize: vertical; min-height: 60px; max-height: 200px;
+                    outline: none; transition: border-color 0.15s; }
+  textarea#prompt:focus { border-color: #007aff; }
+  .btn-generate { padding: 0 24px; background: #007aff; color: #fff;
+                  border: none; border-radius: 8px; font-size: 14px;
+                  font-weight: 500; cursor: pointer; transition: background 0.15s;
+                  font-family: inherit; min-width: 90px; }
+  .btn-generate:hover:not(:disabled) { background: #0066d6; }
+  .btn-generate:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn-generate.busy { background: #86868b; }
+
+  /* === Log === */
+  .log-box { background: #1d1d1f; border-radius: 8px; padding: 8px 12px;
+             font-family: 'SF Mono', Menlo, monospace; font-size: 11px;
+             color: #e0e0e0; max-height: 100px; overflow-y: auto;
+             display: none; white-space: pre-wrap; word-break: break-all; }
+  .log-box.visible { display: block; }
+  .log-line { line-height: 1.6; }
+  .log-line.error { color: #ff453a; }
+  .log-line.success { color: #30d158; }
+
+  /* === Spinner === */
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .spinner { width: 12px; height: 12px; border: 2px solid #d1d1d6;
+             border-top-color: currentColor; border-radius: 50%;
+             animation: spin 0.6s linear infinite;
+             display: inline-block; vertical-align: middle; }
+
+  /* === Settings button + Modal === */
+  .settings-btn { margin-left: auto; padding: 6px 12px; border: 1px solid #d1d1d6;
+                  background: #fff; border-radius: 6px; font-size: 13px;
+                  cursor: pointer; font-family: inherit; color: #1d1d1f; }
+  .settings-btn:hover { border-color: #007aff; color: #007aff; }
+  .modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.4);
+                   display: none; align-items: center; justify-content: center;
+                   z-index: 1000; }
+  .modal-overlay.visible { display: flex; }
+  .modal { background: #fff; border-radius: 12px; padding: 24px;
+           width: 90%; max-width: 480px; box-shadow: 0 8px 32px rgba(0,0,0,0.2); }
+  .modal h2 { font-size: 17px; margin-bottom: 16px; }
+  .key-row { margin-bottom: 16px; }
+  .key-row label { display: block; font-size: 12px; color: #86868b;
+                   margin-bottom: 4px; text-transform: uppercase; letter-spacing: 0.5px; }
+  .key-input-group { display: flex; gap: 8px; }
+  .key-input { flex: 1; padding: 8px 10px; border: 1px solid #d1d1d6;
+               border-radius: 6px; font-size: 13px; font-family: 'SF Mono', Menlo, monospace;
+               outline: none; transition: border-color 0.15s; }
+  .key-input:focus { border-color: #007aff; }
+  .key-test-btn { padding: 8px 12px; border: 1px solid #d1d1d6; background: #fff;
+                  border-radius: 6px; font-size: 12px; cursor: pointer;
+                  font-family: inherit; white-space: nowrap; }
+  .key-test-btn:hover:not(:disabled) { border-color: #007aff; color: #007aff; }
+  .key-test-btn:disabled { opacity: 0.5; cursor: wait; }
+  .key-test-btn.ok { border-color: #34c759; color: #34c759; }
+  .key-test-btn.fail { border-color: #ff453a; color: #ff453a; }
+  .key-status { font-size: 11px; margin-top: 4px; min-height: 14px; }
+  .key-status.ok { color: #34c759; }
+  .key-status.fail { color: #ff453a; }
+  .modal-actions { display: flex; justify-content: flex-end; gap: 8px;
+                   margin-top: 16px; padding-top: 16px; border-top: 1px solid #e5e5e7; }
+  .modal-btn { padding: 8px 16px; border: none; border-radius: 6px;
+               font-size: 13px; cursor: pointer; font-family: inherit; }
+  .modal-btn-primary { background: #007aff; color: #fff; }
+  .modal-btn-primary:hover { background: #0066d6; }
+  .modal-btn-secondary { background: #f0f0f2; color: #1d1d1f; }
+  .modal-btn-secondary:hover { background: #e5e5e7; }
+
+  /* === File upload zone === */
+  .upload-zone { border: 2px dashed #c7c7cc; border-radius: 8px;
+                 padding: 14px; text-align: center; cursor: pointer;
+                 transition: all 0.2s; margin-top: 12px;
+                 font-size: 13px; color: #86868b; }
+  .upload-zone:hover, .upload-zone.dragover { border-color: #007aff;
+                                              background: #f0f7ff; }
+  .upload-zone strong { color: #007aff; }
+  input[type="file"] { display: none; }
+
+  /* === Result actions === */
+  .result-actions { display: flex; gap: 6px; margin-top: 12px; }
+  .action-btn { padding: 6px 10px; border: 1px solid #d1d1d6; background: #fff;
+                border-radius: 6px; font-size: 12px; cursor: pointer;
+                font-family: inherit; transition: all 0.15s; }
+  .action-btn:hover:not(:disabled) { border-color: #007aff; color: #007aff; }
+  .action-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+  /* === Responsive === */
+  @media (max-width: 900px) {
+    .workspace { flex-direction: column; }
+    .canvas-stack canvas { max-height: 40vh; }
+  }
+
+  /* === References === */
+  .refs-section { margin-top: 12px; }
+  .refs-label { font-size: 12px; color: #86868b; margin-bottom: 6px; }
+  .refs-grid { display: flex; gap: 8px; flex-wrap: wrap; }
+  .ref-thumb { position: relative; width: 60px; height: 60px; border-radius: 6px;
+               overflow: hidden; border: 1.5px solid #d1d1d6; background: #f0f0f2; }
+  .ref-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .ref-thumb .ref-num { position: absolute; top: 2px; left: 2px;
+                        background: rgba(0,0,0,0.7); color: #fff;
+                        font-size: 10px; padding: 1px 5px; border-radius: 8px;
+                        font-weight: 600; }
+  .ref-thumb .ref-del { position: absolute; top: 2px; right: 2px;
+                        background: rgba(255,69,58,0.9); color: #fff;
+                        width: 16px; height: 16px; border-radius: 50%;
+                        border: none; cursor: pointer; font-size: 11px;
+                        line-height: 14px; padding: 0; text-align: center; }
+  .ref-thumb .ref-paste { position: absolute; bottom: 2px; right: 2px;
+                          background: rgba(0,122,255,0.9); color: #fff;
+                          border: none; cursor: pointer; font-size: 9px;
+                          padding: 2px 5px; border-radius: 4px;
+                          font-weight: 600; }
+  .ref-thumb .ref-paste:hover { background: rgba(0,122,255,1); }
+  .ref-thumb .ref-paste:disabled { background: rgba(150,150,150,0.6); cursor: not-allowed; }
+  .ref-add { width: 60px; height: 60px; border: 2px dashed #c7c7cc;
+             border-radius: 6px; background: #fff; cursor: pointer;
+             font-size: 22px; color: #86868b; line-height: 56px; text-align: center;
+             transition: all 0.15s; }
+  .ref-add:hover { border-color: #007aff; color: #007aff; }
+  .ref-tip { font-size: 11px; color: #86868b; margin-top: 6px; }
+
+  /* === Resolution select === */
+  .resolution-select { padding: 0 10px; border: 1px solid #d1d1d6;
+                       border-radius: 8px; font-size: 13px; font-family: inherit;
+                       background: #fff; cursor: pointer; outline: none;
+                       min-width: 70px; }
+  .resolution-select:focus { border-color: #007aff; }
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <h1>AI 图片编辑</h1>
+  <span class="status" id="status">就绪</span>
+  <button class="settings-btn" id="settingsBtn" title="API 密钥设置">⚙ 设置</button>
+</div>
+
+<div class="workspace">
+  <!-- 左 panel: 原图 + 标注 -->
+  <div class="panel">
+    <div class="panel-header">原图 / 标注</div>
+    <div class="canvas-wrap" id="origWrap">
+      <div class="canvas-stack" id="origStack">
+        <canvas id="origCanvas"></canvas>
+        <canvas id="annotCanvas"></canvas>
+        <canvas id="selectionCanvas"></canvas>
+      </div>
+      <div class="placeholder" id="origPlaceholder">点击下方上传图片</div>
+    </div>
+    <div class="toolbar">
+      <button class="tool-btn active" data-tool="brush">画笔</button>
+      <button class="tool-btn" data-tool="rect">矩形</button>
+      <button class="tool-btn" data-tool="arrow">箭头</button>
+      <button class="tool-btn" data-tool="text">文字</button>
+      <button class="tool-btn" data-tool="select">⬚ 选区</button>
+      <input type="color" id="colorPicker" class="color-input" value="#ff3b30" title="颜色">
+      <input type="range" id="lineWidth" class="range-input" min="1" max="20" value="4" title="线宽">
+      <span id="lineWidthLabel" style="font-size:11px;color:#86868b;">4px</span>
+      <div class="tool-spacer"></div>
+      <button class="tool-btn" id="undoBtn">↶ 撤销</button>
+      <button class="tool-btn" id="clearBtn">清除</button>
+      <button class="tool-btn" id="clearSelBtn">清除选区</button>
+      <button class="tool-btn" id="eraseSelBtn" disabled>✨ AI 擦除选区</button>
+    </div>
+    <div class="upload-zone" id="uploadZone">
+      <input type="file" id="fileInput" accept="image/*">
+      <strong>点击或拖拽</strong> 上传图片 (JPG/PNG/WebP)
+    </div>
+    <div class="refs-section">
+      <div class="refs-label">参考图（按顺序自动编号 1/2/3/4，在 prompt 里写"参考图1"即可引用）</div>
+      <div class="refs-grid" id="refsGrid">
+        <div class="ref-add" id="refAdd" title="添加参考图">+</div>
+        <input type="file" id="refInput" accept="image/*" multiple style="display:none;">
+      </div>
+      <div class="ref-tip">最多 4 张 · 仅在生成时上传，不影响原图</div>
+    </div>
+  </div>
+
+  <!-- 右 panel: 结果 -->
+  <div class="panel">
+    <div class="panel-header">生成结果</div>
+    <div class="canvas-wrap">
+      <div class="canvas-stack">
+        <canvas id="resultCanvas" style="display:none;"></canvas>
+      </div>
+      <div class="placeholder" id="resultPlaceholder">结果将在此显示</div>
+    </div>
+    <div class="result-actions">
+      <button class="action-btn" id="downloadBtn" disabled>⬇ 下载</button>
+      <button class="action-btn" id="iterateBtn" disabled>↻ 用作下一轮输入</button>
+      <button class="action-btn" id="regenBtn" disabled>重新生成</button>
+    </div>
+  </div>
+</div>
+
+<div class="bottombar">
+  <div class="prompt-row">
+    <textarea id="prompt" placeholder="描述你想要的修改，例如：把背景换成海边日落 / add a red hat / 使其变成水彩画风格&#10;可在提示词里写"参考图1"引用参考图，画了选区则只改选区内"></textarea>
+    <select class="resolution-select" id="resolution" title="输出分辨率">
+      <option value="1k" selected>1K</option>
+      <option value="2k">2K</option>
+      <option value="4k">4K</option>
+    </select>
+    <select class="resolution-select" id="model" title="图像模型（需先在设置里配置对应 API key）" disabled>
+      <option value="">— 请先设置 API 密钥 —</option>
+    </select>
+    <button class="btn-generate" id="generateBtn">生成</button>
+  </div>
+  <div class="log-box" id="logBox"></div>
+</div>
+
+<!-- Settings Modal -->
+<div class="modal-overlay" id="settingsModal">
+  <div class="modal">
+    <h2>API 密钥设置</h2>
+    <div class="key-row">
+      <label>CometAPI Key（gpt-image / gemini / deepseek）</label>
+      <div class="key-input-group">
+        <input class="key-input" id="cometapiKeyInput" type="password"
+               placeholder="sk-..." autocomplete="off">
+        <button class="key-test-btn" id="testCometapiBtn">测试</button>
+      </div>
+      <div class="key-status" id="cometapiStatus"></div>
+    </div>
+    <div class="key-row">
+      <label>火山引擎 Key（豆包 Seedream，国内网络）</label>
+      <div class="key-input-group">
+        <input class="key-input" id="volcKeyInput" type="password"
+               placeholder="ark-..." autocomplete="off">
+        <button class="key-test-btn" id="testVolcBtn">测试</button>
+      </div>
+      <div class="key-status" id="volcStatus"></div>
+    </div>
+    <div class="modal-actions">
+      <button class="modal-btn modal-btn-secondary" id="settingsCancel">取消</button>
+      <button class="modal-btn modal-btn-primary" id="settingsSave">保存</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function() {
+'use strict';
+
+// ===== State =====
+const state = {
+    currentTool: 'brush',
+    color: '#ff3b30',
+    lineWidth: 4,
+    isDrawing: false,
+    startX: 0, startY: 0,
+    snapshotBeforeStroke: null,
+    undoStack: [],
+    originalLoaded: false,
+    lastResultDataUrl: null,
+    sseController: null,
+    selection: null,         // {x1,y1,x2,y2} 当前选区（画布内坐标）
+    selectionDrawing: false, // 选区工具的绘制中标志
+    references: [],          // [{id, dataUrl, name}]
+    resolution: '1k',
+    model: '',               // 启动时根据已配置的 key 选默认
+    cometapiKey: '',         // 从 localStorage 读
+    volcKey: '',             // 从 localStorage 读
+};
+
+const MAX_UNDO = 20;
+const MAX_CANVAS_SIDE = 1024;    // 限制 canvas 最大边长，控内存
+const MAX_REFERENCES = 4;
+
+// ===== DOM refs =====
+const $ = id => document.getElementById(id);
+const origCanvas = $('origCanvas');
+const annotCanvas = $('annotCanvas');
+const selectionCanvas = $('selectionCanvas');
+const resultCanvas = $('resultCanvas');
+const origStack = $('origStack');
+const origPlaceholder = $('origPlaceholder');
+const resultPlaceholder = $('resultPlaceholder');
+const statusEl = $('status');
+const logBox = $('logBox');
+const promptEl = $('prompt');
+const generateBtn = $('generateBtn');
+const fileInput = $('fileInput');
+const uploadZone = $('uploadZone');
+const downloadBtn = $('downloadBtn');
+const iterateBtn = $('iterateBtn');
+const regenBtn = $('regenBtn');
+const colorPicker = $('colorPicker');
+const lineWidthInput = $('lineWidth');
+const lineWidthLabel = $('lineWidthLabel');
+const undoBtn = $('undoBtn');
+const clearBtn = $('clearBtn');
+const clearSelBtn = $('clearSelBtn');
+const eraseSelBtn = $('eraseSelBtn');
+const refsGrid = $('refsGrid');
+const refAdd = $('refAdd');
+const refInput = $('refInput');
+const resolutionSelect = $('resolution');
+const modelSelect = $('model');
+
+const origCtx = origCanvas.getContext('2d');
+const annotCtx = annotCanvas.getContext('2d');
+const selectionCtx = selectionCanvas.getContext('2d');
+const resultCtx = resultCanvas.getContext('2d');
+
+// ===== Status helpers =====
+function setStatus(text, kind) {
+    statusEl.textContent = text;
+    statusEl.className = 'status' + (kind ? ' ' + kind : '');
+}
+
+function log(msg, kind) {
+    logBox.classList.add('visible');
+    const line = document.createElement('div');
+    line.className = 'log-line' + (kind ? ' ' + kind : '');
+    line.textContent = msg;
+    logBox.appendChild(line);
+    logBox.scrollTop = logBox.scrollHeight;
+}
+
+// ===== Image loading =====
+function loadImageFromFile(file) {
+    if (!file || !file.type.startsWith('image/')) {
+        log('请上传图片文件', 'error');
+        return;
+    }
+    const reader = new FileReader();
+    reader.onload = e => loadImageFromDataUrl(e.target.result);
+    reader.readAsDataURL(file);
+}
+
+function loadImageFromDataUrl(dataUrl) {
+    const img = new Image();
+    img.onload = () => {
+        // 等比缩放到 MAX_CANVAS_SIDE
+        let w = img.naturalWidth, h = img.naturalHeight;
+        if (w > MAX_CANVAS_SIDE || h > MAX_CANVAS_SIDE) {
+            const r = Math.min(MAX_CANVAS_SIDE / w, MAX_CANVAS_SIDE / h);
+            w = Math.round(w * r); h = Math.round(h * r);
+        }
+        sizeCanvasesTo(w, h);
+        origCtx.clearRect(0, 0, w, h);
+        origCtx.drawImage(img, 0, 0, w, h);
+        annotCtx.clearRect(0, 0, w, h);
+        selectionCtx.clearRect(0, 0, w, h);
+        state.undoStack = [];
+        state.selection = null;
+        state.originalLoaded = true;
+        origPlaceholder.style.display = 'none';
+    };
+    img.onerror = () => log('图片加载失败', 'error');
+    img.src = dataUrl;
+}
+
+function sizeCanvasesTo(w, h) {
+    [origCanvas, annotCanvas, selectionCanvas].forEach(c => { c.width = w; c.height = h; });
+}
+
+// ===== Tool dispatch =====
+function setTool(name) {
+    state.currentTool = name;
+    document.querySelectorAll('[data-tool]').forEach(b => {
+        b.classList.toggle('active', b.dataset.tool === name);
+    });
+    // 切换 canvas-stack 的 class 控制 pointer-events
+    origStack.classList.toggle('tool-select', name === 'select');
+}
+
+function getCanvasPos(e) {
+    const rect = annotCanvas.getBoundingClientRect();
+    // canvas 内部尺寸 vs 显示尺寸（CSS 可能缩放）
+    const sx = annotCanvas.width / rect.width;
+    const sy = annotCanvas.height / rect.height;
+    return {
+        x: (e.clientX - rect.left) * sx,
+        y: (e.clientY - rect.top) * sy,
+    };
+}
+
+function onPointerDown(e) {
+    if (!state.originalLoaded) {
+        flashStatus('请先上传图片');
+        return;
+    }
+    e.preventDefault();
+    annotCanvas.setPointerCapture(e.pointerId);
+    const p = getCanvasPos(e);
+    state.isDrawing = true;
+    state.startX = p.x; state.startY = p.y;
+
+    // 保存撤销快照（所有工具统一在 pointerdown 前存）
+    pushUndo();
+
+    if (state.currentTool === 'brush') {
+        annotCtx.strokeStyle = state.color;
+        annotCtx.lineWidth = state.lineWidth;
+        annotCtx.lineCap = 'round';
+        annotCtx.lineJoin = 'round';
+        annotCtx.beginPath();
+        annotCtx.moveTo(p.x, p.y);
+    } else if (state.currentTool === 'text') {
+        // 文字立即弹出输入框
+        const text = window.prompt('输入文字：');
+        state.isDrawing = false;
+        if (text) {
+            annotCtx.fillStyle = state.color;
+            annotCtx.font = `${state.lineWidth * 4 + 8}px -apple-system, sans-serif`;
+            annotCtx.textBaseline = 'top';
+            annotCtx.fillText(text, p.x, p.y);
+        }
+        // 用户取消则视为撤销刚压栈的快照
+        if (!text) state.undoStack.pop();
+    } else {
+        // rect/arrow：保存快照用于实时预览
+        state.snapshotBeforeStroke = annotCtx.getImageData(0, 0, annotCanvas.width, annotCanvas.height);
+    }
+}
+
+function onPointerMove(e) {
+    if (!state.isDrawing) return;
+    e.preventDefault();
+    const p = getCanvasPos(e);
+
+    if (state.currentTool === 'brush') {
+        annotCtx.lineTo(p.x, p.y);
+        annotCtx.stroke();
+    } else if (state.currentTool === 'rect') {
+        annotCtx.putImageData(state.snapshotBeforeStroke, 0, 0);
+        annotCtx.strokeStyle = state.color;
+        annotCtx.lineWidth = state.lineWidth;
+        annotCtx.strokeRect(state.startX, state.startY,
+                            p.x - state.startX, p.y - state.startY);
+    } else if (state.currentTool === 'arrow') {
+        annotCtx.putImageData(state.snapshotBeforeStroke, 0, 0);
+        drawArrow(annotCtx, state.startX, state.startY, p.x, p.y,
+                  state.color, state.lineWidth);
+    }
+}
+
+function onPointerUp(e) {
+    if (!state.isDrawing) return;
+    state.isDrawing = false;
+    state.snapshotBeforeStroke = null;
+    try { annotCanvas.releasePointerCapture(e.pointerId); } catch (_) {}
+}
+
+// ===== Selection (独立于标注层) =====
+function onSelectionPointerDown(e) {
+    if (!state.originalLoaded) { flashStatus('请先上传图片'); return; }
+    e.preventDefault();
+    selectionCanvas.setPointerCapture(e.pointerId);
+    const p = getCanvasPos(e);
+    state.selectionDrawing = true;
+    state.startX = p.x; state.startY = p.y;
+    state.selection = {x1: p.x, y1: p.y, x2: p.x, y2: p.y};
+    redrawSelection();
+}
+
+function onSelectionPointerMove(e) {
+    if (!state.selectionDrawing) return;
+    e.preventDefault();
+    const p = getCanvasPos(e);
+    state.selection.x2 = p.x;
+    state.selection.y2 = p.y;
+    redrawSelection();
+}
+
+function onSelectionPointerUp(e) {
+    if (!state.selectionDrawing) return;
+    state.selectionDrawing = false;
+    try { selectionCanvas.releasePointerCapture(e.pointerId); } catch (_) {}
+    if (!state.selection) return;
+    // 太小的选区视为无效，清掉
+    const s = state.selection;
+    if (Math.abs(s.x2 - s.x1) < 8 || Math.abs(s.y2 - s.y1) < 8) {
+        state.selection = null;
+        selectionCtx.clearRect(0, 0, selectionCanvas.width, selectionCanvas.height);
+        eraseSelBtn.disabled = true;
+        renderReferences();   // 更新"贴入"按钮 disabled
+    } else {
+        eraseSelBtn.disabled = false;
+        renderReferences();
+        log('已选区: (' + Math.round(Math.min(s.x1,s.x2)) + ',' + Math.round(Math.min(s.y1,s.y2))
+            + ') → (' + Math.round(Math.max(s.x1,s.x2)) + ',' + Math.round(Math.max(s.y1,s.y2)) + ')');
+    }
+}
+
+function redrawSelection() {
+    selectionCtx.clearRect(0, 0, selectionCanvas.width, selectionCanvas.height);
+    if (!state.selection) return;
+    const s = state.selection;
+    const x = Math.min(s.x1, s.x2), y = Math.min(s.y1, s.y2);
+    const w = Math.abs(s.x2 - s.x1), h = Math.abs(s.y2 - s.y1);
+
+    // 选区外半透明黑色遮罩（让模型明白"这里不变"）
+    selectionCtx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+    selectionCtx.fillRect(0, 0, selectionCanvas.width, selectionCanvas.height);
+    selectionCtx.clearRect(x, y, w, h);   // 挖空选区内
+
+    // 粗红色虚线边框（让模型明白"边框内是要改的"）
+    selectionCtx.strokeStyle = '#ff3b30';
+    selectionCtx.lineWidth = 4;
+    selectionCtx.setLineDash([8, 4]);
+    selectionCtx.strokeRect(x, y, w, h);
+    selectionCtx.setLineDash([]);
+}
+
+function clearSelection() {
+    state.selection = null;
+    selectionCtx.clearRect(0, 0, selectionCanvas.width, selectionCanvas.height);
+    eraseSelBtn.disabled = true;
+    renderReferences();
+}
+
+// AI 智能擦除选区内容（inpainting）：让 Gemini 把选区里的内容删掉，
+// 用周围背景自然填补。如果用户已写 prompt 则沿用，否则自动填入删除指令。
+function eraseInsideSelection() {
+    if (!state.originalLoaded || !state.selection) {
+        flashStatus('请先用选区工具选择区域');
+        return;
+    }
+    if (!promptEl.value.trim()) {
+        promptEl.value = '删除选区里（红色虚线框内）的所有内容/文字/物体，用周围背景自然填补，使结果看起来无缝。Remove all content inside the red dashed rectangle and fill the area naturally with the surrounding background for a seamless result.';
+    }
+    log('触发 AI 擦除选区...', 'success');
+    onGenerate();
+}
+
+function drawArrow(ctx, x1, y1, x2, y2, color, lw) {
+    const headLen = Math.max(10, lw * 3);
+    const angle = Math.atan2(y2 - y1, x2 - x1);
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = lw;
+    ctx.lineCap = 'round';
+    // 主线
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+    // 箭头（两侧 30° 短线）
+    ctx.beginPath();
+    ctx.moveTo(x2, y2);
+    ctx.lineTo(x2 - headLen * Math.cos(angle - Math.PI / 6),
+               y2 - headLen * Math.sin(angle - Math.PI / 6));
+    ctx.lineTo(x2 - headLen * Math.cos(angle + Math.PI / 6),
+               y2 - headLen * Math.sin(angle + Math.PI / 6));
+    ctx.closePath();
+    ctx.fill();
+}
+
+// ===== Undo / Clear =====
+function pushUndo() {
+    if (state.undoStack.length >= MAX_UNDO) state.undoStack.shift();
+    state.undoStack.push(annotCtx.getImageData(0, 0, annotCanvas.width, annotCanvas.height));
+}
+
+function undo() {
+    if (state.undoStack.length === 0) return;
+    const snap = state.undoStack.pop();
+    annotCtx.putImageData(snap, 0, 0);
+}
+
+function clearAnnotations() {
+    if (!state.originalLoaded) return;
+    pushUndo();
+    annotCtx.clearRect(0, 0, annotCanvas.width, annotCanvas.height);
+}
+
+// 注：clearAnnotations 只清标注层；选区有独立的 clearSelection / clearSelBtn
+function clearAll() {
+    if (state.originalLoaded) {
+        pushUndo();
+        annotCtx.clearRect(0, 0, annotCanvas.width, annotCanvas.height);
+    }
+    clearSelection();
+}
+
+let flashTimer = null;
+function flashStatus(msg) {
+    const prev = statusEl.textContent;
+    const prevClass = statusEl.className;
+    setStatus(msg, 'error');
+    clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => {
+        statusEl.textContent = prev;
+        statusEl.className = prevClass;
+    }, 1500);
+}
+
+// ===== Composite (orig + annot + selection 边框) =====
+// includeSelectionBorder: Gemini 路径需要画红边作视觉提示；OpenAI 路径用原生 mask 不需要
+function compositeOriginalWithAnnotations(includeSelectionBorder = true) {
+    if (!state.originalLoaded) return null;
+    const temp = document.createElement('canvas');
+    temp.width = origCanvas.width;
+    temp.height = origCanvas.height;
+    const tctx = temp.getContext('2d');
+    tctx.drawImage(origCanvas, 0, 0);
+    tctx.drawImage(annotCanvas, 0, 0);
+    // WHY: 不直接 drawImage(selectionCanvas)，因为那含灰色遮罩，
+    // 模型会把遮罩当图像内容保留在输出里。只画红色虚线边框作为视觉提示。
+    // 边框画在选区**外侧**（向外偏移线宽的一半），避免污染选区内像素
+    // —— 前端硬合成时会取选区内 (sx,sy,sw,sh) 区域，红边不能进入这个区域。
+    if (includeSelectionBorder && state.selection) {
+        const s = state.selection;
+        const x = Math.min(s.x1, s.x2), y = Math.min(s.y1, s.y2);
+        const w = Math.abs(s.x2 - s.x1), h = Math.abs(s.y2 - s.y1);
+        const LW = 4;
+        tctx.strokeStyle = '#ff3b30';
+        tctx.lineWidth = LW;
+        tctx.setLineDash([12, 6]);
+        tctx.strokeRect(x - LW / 2, y - LW / 2, w + LW, h + LW);
+        tctx.setLineDash([]);
+    }
+    return temp.toDataURL('image/jpeg', 0.92);
+}
+
+// ===== Mask 生成（OpenAI images.edits 用）=====
+// WHY: OpenAI mask 规范：透明区域 = 可编辑，不透明 = 保留。
+// 比 Gemini 路径的"前端硬合成"更准：模型本身尊重 mask 边界。
+function generateMaskBlobForSelection() {
+    return new Promise((resolve) => {
+        if (!state.selection || !state.originalLoaded) { resolve(null); return; }
+        const temp = document.createElement('canvas');
+        temp.width = origCanvas.width;
+        temp.height = origCanvas.height;
+        const tctx = temp.getContext('2d');
+        // 选区外：不透明（保留）
+        tctx.fillStyle = 'rgba(0,0,0,1)';
+        tctx.fillRect(0, 0, temp.width, temp.height);
+        // 选区内：透明（可编辑）
+        const s = state.selection;
+        const x = Math.min(s.x1, s.x2), y = Math.min(s.y1, s.y2);
+        const w = Math.abs(s.x2 - s.x1), h = Math.abs(s.y2 - s.y1);
+        tctx.clearRect(x, y, w, h);
+        temp.toBlob(b => resolve(b), 'image/png');
+    });
+}
+
+// ===== Generate (SSE consumer) =====
+function abortIfRunning() {
+    if (state.sseController) {
+        state.sseController.abort();
+        state.sseController = null;
+    }
+}
+
+async function onGenerate() {
+    const prompt = promptEl.value.trim();
+    if (!prompt) {
+        flashStatus('请输入提示词');
+        promptEl.focus();
+        return;
+    }
+    if (!state.model) {
+        flashStatus('请先在 ⚙ 设置 里配置 API 密钥');
+        openSettings();
+        return;
+    }
+
+    abortIfRunning();
+    state.sseController = new AbortController();
+
+    generateBtn.disabled = true;
+    generateBtn.classList.add('busy');
+    generateBtn.textContent = '生成中 (约15-60秒)...';
+    downloadBtn.disabled = true;
+    iterateBtn.disabled = true;
+    regenBtn.disabled = true;
+    setStatus('准备中...', 'busy');
+
+    // OpenAI 路径（默认）使用原生 mask；Gemini 路径仍走 prompt+前端硬合成
+    const useOpenAI = !state.model.startsWith('gemini');
+    state.lastGenUsedMask = useOpenAI && state.originalLoaded && !!state.selection;
+    log(`▶ 开始生成 | 模型: ${state.model} | 模式: ${state.originalLoaded ? '图生图' : '纯文生图'} | 选区: ${state.selection ? '有' + (state.lastGenUsedMask ? '（原生 mask）' : '') : '无'} | 参考图: ${state.references.length} 张 | 分辨率: ${state.resolution}`);
+
+    const fd = new FormData();
+    fd.append('prompt', prompt);
+    fd.append('model', state.model);
+    // 有原图才合成上传；无图走纯文生图模式
+    if (state.originalLoaded) {
+        // OpenAI 用 mask，不需要画红边；Gemini 需要红边作 prompt 视觉提示
+        const dataUrl = compositeOriginalWithAnnotations(!useOpenAI);
+        fd.append('image', dataURLtoBlob(dataUrl));
+        if (state.selection) {
+            fd.append('has_selection', '1');
+            // OpenAI 路径生成原生 mask；Gemini 路径不需要
+            if (useOpenAI) {
+                const maskBlob = await generateMaskBlobForSelection();
+                if (maskBlob) fd.append('mask', maskBlob, 'mask.png');
+            }
+        }
+    }
+    fd.append('resolution', state.resolution);
+    // 参考图（按列表顺序作为 refs 1/2/3...）
+    state.references.forEach(ref => {
+        fd.append('refs', dataURLtoBlob(ref.dataUrl));
+    });
+
+    try {
+        const resp = await fetch('/api/generate', {
+            method: 'POST',
+            body: fd,
+            headers: {
+                'X-Cometapi-Key': state.cometapiKey,
+                'X-Volc-Key':     state.volcKey,
+            },
+            signal: state.sseController.signal,
+        });
+
+        if (!resp.ok) {
+            const err = await resp.json().catch(() => ({error: `HTTP ${resp.status}`}));
+            throw new Error(err.error || `HTTP ${resp.status}`);
+        }
+
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let buffer = '';
+
+        while (true) {
+            const {done, value} = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, {stream: true});
+            // SSE 事件以 \n\n 分隔
+            let idx;
+            while ((idx = buffer.indexOf('\n\n')) >= 0) {
+                const chunk = buffer.slice(0, idx);
+                buffer = buffer.slice(idx + 2);
+                const line = chunk.split('\n').find(l => l.startsWith('data:'));
+                if (!line) continue;
+                const json = line.slice(5).trim();
+                try {
+                    handleSSEEvent(JSON.parse(json));
+                } catch (e) {
+                    log('解析 SSE 失败: ' + json.slice(0, 100), 'error');
+                }
+            }
+        }
+    } catch (e) {
+        if (e.name === 'AbortError') {
+            log('已取消', 'error');
+        } else {
+            handleSSEEvent({type: 'error', msg: e.message});
+        }
+    } finally {
+        state.sseController = null;
+        generateBtn.disabled = false;
+        generateBtn.classList.remove('busy');
+        generateBtn.textContent = '生成';
+    }
+}
+
+function handleSSEEvent(obj) {
+    switch (obj.type) {
+        case 'status':
+            setStatus(obj.stage === 'optimizing' ? '优化提示词中...' :
+                      obj.stage === 'generating' ? '生成图像中...' : obj.msg,
+                      'busy');
+            log(obj.msg);
+            break;
+        case 'log':
+            log(obj.msg);
+            break;
+        case 'done':
+            if (state.lastGenUsedMask) {
+                // OpenAI 原生 mask 路径：模型本身尊重 mask 边界，直接渲染即可
+                state.lastResultDataUrl = obj.image;
+                renderResult(obj.image);
+                log('✅ 完成（gpt-image-2 原生 mask）', 'success');
+                log('   优化后提示词: ' + (obj.optimized_prompt || ''));
+                setStatus('完成', 'done');
+                downloadBtn.disabled = false;
+                iterateBtn.disabled = false;
+                regenBtn.disabled = false;
+            } else if (state.selection) {
+                // Gemini 路径 + 选区：走前端硬合成兜底，选区外绝对不变
+                compositeResultWithSelection(obj.image, (finalDataUrl) => {
+                    state.lastResultDataUrl = finalDataUrl;
+                    renderResult(finalDataUrl);
+                    log('✅ 完成（选区合成：选区外为原图，选区内取生成结果）', 'success');
+                    log('   优化后提示词: ' + (obj.optimized_prompt || ''));
+                    setStatus('完成', 'done');
+                    downloadBtn.disabled = false;
+                    iterateBtn.disabled = false;
+                    regenBtn.disabled = false;
+                });
+            } else {
+                state.lastResultDataUrl = obj.image;
+                renderResult(obj.image);
+                log('✅ 完成。优化后提示词: ' + (obj.optimized_prompt || ''),
+                    'success');
+                setStatus('完成', 'done');
+                downloadBtn.disabled = false;
+                iterateBtn.disabled = false;
+                regenBtn.disabled = false;
+            }
+            break;
+        case 'error':
+            log('❌ ' + obj.msg, 'error');
+            setStatus('错误', 'error');
+            break;
+    }
+}
+
+function renderResult(dataUrl) {
+    const img = new Image();
+    img.onload = () => {
+        let w = img.naturalWidth, h = img.naturalHeight;
+        if (w > MAX_CANVAS_SIDE || h > MAX_CANVAS_SIDE) {
+            const r = Math.min(MAX_CANVAS_SIDE / w, MAX_CANVAS_SIDE / h);
+            w = Math.round(w * r); h = Math.round(h * r);
+        }
+        resultCanvas.width = w; resultCanvas.height = h;
+        resultCtx.clearRect(0, 0, w, h);
+        resultCtx.drawImage(img, 0, 0, w, h);
+        resultCanvas.style.display = 'block';
+        resultPlaceholder.style.display = 'none';
+    };
+    img.src = dataUrl;
+}
+
+// 选区硬合成：取生成图选区内部分（带羽化）覆盖原图，选区外绝对保留原图像素。
+// 这样无论 AI 把整张图改成什么样，最终选区外都保持不变。
+function compositeResultWithSelection(generatedDataUrl, callback) {
+    const genImg = new Image();
+    genImg.onload = () => {
+        const W = origCanvas.width, H = origCanvas.height;
+        const s = state.selection;
+        const sx = Math.min(s.x1, s.x2);
+        const sy = Math.min(s.y1, s.y2);
+        const sw = Math.abs(s.x2 - s.x1);
+        const sh = Math.abs(s.y2 - s.y1);
+        const FEATHER = Math.max(2, Math.min(10, Math.min(sw, sh) / 12));
+
+        // 1. 把生成图按 origCanvas 尺寸强制缩放（让选区坐标对齐）
+        const genTemp = document.createElement('canvas');
+        genTemp.width = W; genTemp.height = H;
+        genTemp.getContext('2d').drawImage(genImg, 0, 0, W, H);
+
+        // 2. 创建羽化 mask：白色=取生成图，黑色=取原图
+        //    ctx.filter='blur(Npx)' + 矩形填充 = 边缘羽化的白块
+        const mask = document.createElement('canvas');
+        mask.width = W; mask.height = H;
+        const mctx = mask.getContext('2d');
+        mctx.filter = `blur(${FEATHER}px)`;
+        mctx.fillStyle = '#fff';
+        mctx.fillRect(sx, sy, sw, sh);
+
+        // 3. 把生成图按 mask 切出来（destination-in）
+        const masked = document.createElement('canvas');
+        masked.width = W; masked.height = H;
+        const mkctx = masked.getContext('2d');
+        mkctx.drawImage(genTemp, 0, 0);
+        mkctx.globalCompositeOperation = 'destination-in';
+        mkctx.drawImage(mask, 0, 0);
+
+        // 4. 最终合成：底层 = 原图 + annotCanvas（含贴入的参考图作为兜底）
+        //    上层 = 切好的生成图（带羽化边缘）
+        //    如果 AI 完全没保留贴入图，至少底层会显出来
+        const result = document.createElement('canvas');
+        result.width = W; result.height = H;
+        const rctx = result.getContext('2d');
+        rctx.drawImage(origCanvas, 0, 0);
+        rctx.drawImage(annotCanvas, 0, 0);
+        rctx.drawImage(masked, 0, 0);
+
+        callback(result.toDataURL('image/jpeg', 0.92));
+    };
+    genImg.onerror = () => {
+        log('生成图加载失败，回退到原始结果', 'error');
+        callback(generatedDataUrl);
+    };
+    genImg.src = generatedDataUrl;
+}
+
+function dataURLtoBlob(dataUrl) {
+    const [head, body] = dataUrl.split(',');
+    const mime = head.match(/data:([^;]+)/)[1];
+    const bin = atob(body);
+    const arr = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    return new Blob([arr], {type: mime});
+}
+
+// ===== Result actions =====
+function downloadResult() {
+    if (!state.lastResultDataUrl) return;
+    const a = document.createElement('a');
+    a.href = state.lastResultDataUrl;
+    a.download = `result_${Date.now()}.png`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+}
+
+function iterate() {
+    if (!state.lastResultDataUrl) return;
+    loadImageFromDataUrl(state.lastResultDataUrl);
+    log('已将结果设为新的输入图，可继续修改。', 'success');
+    setStatus('已切换为迭代模式', 'done');
+}
+
+function regenerate() {
+    if (!state.lastResultDataUrl) return;
+    onGenerate();
+}
+
+// ===== References management =====
+function addReferenceFromFile(file) {
+    if (state.references.length >= MAX_REFERENCES) {
+        flashStatus(`最多 ${MAX_REFERENCES} 张参考图`);
+        return;
+    }
+    if (!file || !file.type.startsWith('image/')) return;
+    const reader = new FileReader();
+    reader.onload = e => {
+        state.references.push({
+            id: Date.now() + Math.random(),
+            dataUrl: e.target.result,
+            name: file.name,
+        });
+        renderReferences();
+    };
+    reader.readAsDataURL(file);
+}
+
+function removeReference(id) {
+    state.references = state.references.filter(r => r.id !== id);
+    renderReferences();
+}
+
+function renderReferences() {
+    // 清掉除 ref-add 之外的所有 ref-thumb
+    Array.from(refsGrid.children).forEach(c => {
+        if (c.classList.contains('ref-thumb')) c.remove();
+    });
+    const noSelection = !state.selection;
+    state.references.forEach((ref, i) => {
+        const div = document.createElement('div');
+        div.className = 'ref-thumb';
+        div.innerHTML = `
+            <span class="ref-num">${i + 1}</span>
+            <img src="${ref.dataUrl}" alt="${ref.name}">
+            <button class="ref-paste" data-idx="${i}" ${noSelection ? 'disabled' : ''} title="贴入到当前选区（缩放到选区尺寸）">贴入</button>
+            <button class="ref-del" data-id="${ref.id}" title="删除">×</button>
+        `;
+        div.querySelector('.ref-del').addEventListener('click', e => {
+            e.stopPropagation();
+            removeReference(ref.id);
+        });
+        div.querySelector('.ref-paste').addEventListener('click', e => {
+            e.stopPropagation();
+            pasteReferenceToSelection(i);
+        });
+        refsGrid.insertBefore(div, refAdd);
+    });
+}
+
+// 把参考图缩放到选区尺寸，绘到 annotCanvas 上选区位置。
+// 之后再点"生成"，AI 会基于合成图（已含贴入图）做边缘融合。
+function pasteReferenceToSelection(idx) {
+    if (!state.selection) {
+        flashStatus('请先用选区工具选择贴入位置');
+        return;
+    }
+    if (idx >= state.references.length) return;
+    const ref = state.references[idx];
+    const img = new Image();
+    img.onload = () => {
+        pushUndo();
+        const s = state.selection;
+        const x = Math.min(s.x1, s.x2);
+        const y = Math.min(s.y1, s.y2);
+        const w = Math.abs(s.x2 - s.x1);
+        const h = Math.abs(s.y2 - s.y1);
+        annotCtx.drawImage(img, x, y, w, h);
+        log(`已贴入参考图${idx + 1} 到选区 (${Math.round(w)}×${Math.round(h)} px)。点"生成"让 AI 融合边缘`,
+            'success');
+    };
+    img.onerror = () => log('参考图加载失败', 'error');
+    img.src = ref.dataUrl;
+}
+
+// ===== Wiring =====
+document.querySelectorAll('[data-tool]').forEach(b => {
+    b.addEventListener('click', () => setTool(b.dataset.tool));
+});
+colorPicker.addEventListener('input', e => state.color = e.target.value);
+lineWidthInput.addEventListener('input', e => {
+    state.lineWidth = parseInt(e.target.value);
+    lineWidthLabel.textContent = state.lineWidth + 'px';
+});
+undoBtn.addEventListener('click', undo);
+clearBtn.addEventListener('click', clearAll);
+clearSelBtn.addEventListener('click', clearSelection);
+eraseSelBtn.addEventListener('click', eraseInsideSelection);
+
+uploadZone.addEventListener('click', () => fileInput.click());
+fileInput.addEventListener('change', e => {
+    if (e.target.files[0]) loadImageFromFile(e.target.files[0]);
+    e.target.value = '';   // 允许重复上传同一文件
+});
+uploadZone.addEventListener('dragover', e => {
+    e.preventDefault();
+    uploadZone.classList.add('dragover');
+});
+uploadZone.addEventListener('dragleave', () => uploadZone.classList.remove('dragover'));
+uploadZone.addEventListener('drop', e => {
+    e.preventDefault();
+    uploadZone.classList.remove('dragover');
+    if (e.dataTransfer.files[0]) loadImageFromFile(e.dataTransfer.files[0]);
+});
+
+// 拖到画布上也能上传
+$('origWrap').addEventListener('dragover', e => e.preventDefault());
+$('origWrap').addEventListener('drop', e => {
+    e.preventDefault();
+    if (e.dataTransfer.files[0]) loadImageFromFile(e.dataTransfer.files[0]);
+});
+
+// 参考图
+refAdd.addEventListener('click', () => refInput.click());
+refInput.addEventListener('change', e => {
+    Array.from(e.target.files).forEach(addReferenceFromFile);
+    e.target.value = '';
+});
+// 参考图也支持拖拽
+refsGrid.addEventListener('dragover', e => e.preventDefault());
+refsGrid.addEventListener('drop', e => {
+    e.preventDefault();
+    Array.from(e.dataTransfer.files).forEach(addReferenceFromFile);
+});
+
+// 分辨率
+resolutionSelect.addEventListener('change', e => state.resolution = e.target.value);
+// 模型
+modelSelect.addEventListener('change', e => state.model = e.target.value);
+
+generateBtn.addEventListener('click', onGenerate);
+downloadBtn.addEventListener('click', downloadResult);
+iterateBtn.addEventListener('click', iterate);
+regenBtn.addEventListener('click', regenerate);
+
+// ===== API Key 设置 + 模型路由 =====
+const LS_KEY_COMETAPI = 'ai_image_cometapi_key';
+const LS_KEY_VOLC     = 'ai_image_volc_key';
+
+// 模型注册表（与后端 IMAGE_MODELS 一致）
+const MODEL_REGISTRY = [
+    {value: 'gpt-image-2',                label: 'GPT Image 2 (OpenAI 旗舰)', provider: 'cometapi'},
+    {value: 'gpt-image-1',                label: 'GPT Image 1', provider: 'cometapi'},
+    {value: 'gemini-3-pro-image',         label: 'Gemini 3 Pro Image', provider: 'cometapi'},
+    {value: 'doubao-seedream-5-0-260128', label: '豆包 Seedream 5.0 (国内最新)', provider: 'volc'},
+    {value: 'doubao-seedream-4-5-251128', label: '豆包 Seedream 4.5 (国内)', provider: 'volc'},
+    {value: 'doubao-seedream-4-0-250828', label: '豆包 Seedream 4.0 (国内)', provider: 'volc'},
+];
+
+const settingsBtn       = $('settingsBtn');
+const settingsModal     = $('settingsModal');
+const cometapiKeyInput  = $('cometapiKeyInput');
+const volcKeyInput      = $('volcKeyInput');
+const testCometapiBtn   = $('testCometapiBtn');
+const testVolcBtn       = $('testVolcBtn');
+const cometapiStatus    = $('cometapiStatus');
+const volcStatus        = $('volcStatus');
+const settingsSave      = $('settingsSave');
+const settingsCancel    = $('settingsCancel');
+
+function loadKeys() {
+    state.cometapiKey = localStorage.getItem(LS_KEY_COMETAPI) || '';
+    state.volcKey     = localStorage.getItem(LS_KEY_VOLC)     || '';
+}
+
+function saveKeys() {
+    localStorage.setItem(LS_KEY_COMETAPI, state.cometapiKey);
+    localStorage.setItem(LS_KEY_VOLC,     state.volcKey);
+}
+
+// 按已配置 key 刷新模型下拉；未配置任何 key 时禁用 + 显示提示
+function refreshModelSelect() {
+    const hasComet = !!state.cometapiKey;
+    const hasVolc  = !!state.volcKey;
+    modelSelect.innerHTML = '';
+    if (!hasComet && !hasVolc) {
+        modelSelect.disabled = true;
+        const opt = document.createElement('option');
+        opt.value = '';
+        opt.textContent = '— 请先在 ⚙ 设置 里配置 API 密钥 —';
+        modelSelect.appendChild(opt);
+        state.model = '';
+        return;
+    }
+    modelSelect.disabled = false;
+    let firstValue = '';
+    MODEL_REGISTRY.forEach(m => {
+        const ok = (m.provider === 'cometapi' && hasComet) ||
+                   (m.provider === 'volc'     && hasVolc);
+        if (!ok) return;  // 未配置该 provider 的 key 则不显示
+        const opt = document.createElement('option');
+        opt.value = m.value;
+        opt.textContent = m.label;
+        modelSelect.appendChild(opt);
+        if (!firstValue) firstValue = m.value;
+    });
+    // 保留之前选中的（如果仍可用），否则取第一个
+    const stillValid = Array.from(modelSelect.options).some(o => o.value === state.model);
+    state.model = stillValid ? state.model : firstValue;
+    modelSelect.value = state.model;
+}
+
+function openSettings() {
+    cometapiKeyInput.value = state.cometapiKey;
+    volcKeyInput.value     = state.volcKey;
+    cometapiStatus.textContent = '';
+    volcStatus.textContent = '';
+    cometapiStatus.className = 'key-status';
+    volcStatus.className = 'key-status';
+    testCometapiBtn.className = 'key-test-btn';
+    testVolcBtn.className = 'key-test-btn';
+    settingsModal.classList.add('visible');
+}
+
+function closeSettings() {
+    settingsModal.classList.remove('visible');
+}
+
+async function testKey(provider, key, btnEl, statusEl) {
+    if (!key) {
+        statusEl.textContent = '请先填写密钥';
+        statusEl.className = 'key-status fail';
+        return;
+    }
+    btnEl.disabled = true;
+    btnEl.textContent = '测试中...';
+    statusEl.textContent = '';
+    statusEl.className = 'key-status';
+    try {
+        const r = await fetch('/api/test-key', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({provider, key}),
+        });
+        const data = await r.json();
+        if (data.ok) {
+            statusEl.textContent = `${data.msg} (${data.latency_ms}ms)`;
+            statusEl.className = 'key-status ok';
+            btnEl.className = 'key-test-btn ok';
+        } else {
+            statusEl.textContent = data.msg || '密钥无效';
+            statusEl.className = 'key-status fail';
+            btnEl.className = 'key-test-btn fail';
+        }
+    } catch (e) {
+        statusEl.textContent = '网络错误: ' + e.message;
+        statusEl.className = 'key-status fail';
+        btnEl.className = 'key-test-btn fail';
+    } finally {
+        btnEl.disabled = false;
+        btnEl.textContent = '测试';
+    }
+}
+
+settingsBtn.addEventListener('click', openSettings);
+settingsCancel.addEventListener('click', closeSettings);
+settingsModal.addEventListener('click', e => {
+    if (e.target === settingsModal) closeSettings();
+});
+testCometapiBtn.addEventListener('click', () => {
+    testKey('cometapi', cometapiKeyInput.value.trim(), testCometapiBtn, cometapiStatus);
+});
+testVolcBtn.addEventListener('click', () => {
+    testKey('volc', volcKeyInput.value.trim(), testVolcBtn, volcStatus);
+});
+settingsSave.addEventListener('click', () => {
+    state.cometapiKey = cometapiKeyInput.value.trim();
+    state.volcKey     = volcKeyInput.value.trim();
+    saveKeys();
+    refreshModelSelect();
+    closeSettings();
+});
+
+// 启动时加载 key + 刷新下拉
+loadKeys();
+refreshModelSelect();
+
+// 键盘快捷键
+document.addEventListener('keydown', e => {
+    if (e.target.tagName === 'TEXTAREA') return;
+    if (e.key === 'z' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); undo(); }
+    else if (e.key === 'b') setTool('brush');
+    else if (e.key === 'r') setTool('rect');
+    else if (e.key === 'a') setTool('arrow');
+    else if (e.key === 't') setTool('text');
+    else if (e.key === 's') setTool('select');
+    else if (e.key === 'Escape') clearSelection();
+    else if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (state.selection) { e.preventDefault(); eraseInsideSelection(); }
+    }
+});
+
+// Pointer Events
+annotCanvas.addEventListener('pointerdown', onPointerDown);
+annotCanvas.addEventListener('pointermove', onPointerMove);
+annotCanvas.addEventListener('pointerup', onPointerUp);
+annotCanvas.addEventListener('pointercancel', onPointerUp);
+
+// 选区工具的 pointer 事件（绑定到 selectionCanvas）
+selectionCanvas.addEventListener('pointerdown', onSelectionPointerDown);
+selectionCanvas.addEventListener('pointermove', onSelectionPointerMove);
+selectionCanvas.addEventListener('pointerup', onSelectionPointerUp);
+selectionCanvas.addEventListener('pointercancel', onSelectionPointerUp);
+
+log('就绪。上传图片 + 写提示词 + 点生成。');
+log('快捷键: B 画笔 / R 矩形 / A 箭头 / T 文字 / S 选区 / Esc 清选区 / Delete AI擦除选区 / Cmd+Z 撤销');
+
+})();
+</script>
+</body>
+</html>
